@@ -7,6 +7,7 @@ namespace Lab06.ClientCore;
 
 public record LocalView(Product[] Products, int Pending, int Conflicts, bool Initialized);
 public record LocalEntry(Operation Op, string Status, string Branch, long? Seq, Change? Change);
+public record SavedEndpoint(string Host, int Port, string Branch);
 
 public sealed class LocalStore
 {
@@ -38,6 +39,40 @@ public sealed class LocalStore
             $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Lab06_DeA", "clients", profile, key, "client.db");
+    }
+
+    private static string LastEndpointPath(string profile) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lab06_DeA", "clients", profile, "last_endpoint.json");
+
+    public static SavedEndpoint? LoadLastEndpoint(string profile)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            if (!File.Exists(path)) return null;
+            var saved = JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path));
+            if (saved is null || string.IsNullOrWhiteSpace(saved.Host) || string.IsNullOrWhiteSpace(saved.Branch)
+                || saved.Port < 1 || saved.Port > 65535)
+                return null;
+            return saved;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var payload = JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch));
+            File.WriteAllText(path, payload);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private SqliteConnection Open()
