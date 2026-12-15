@@ -19,17 +19,29 @@ public sealed class MainForm : Form
     private LocalStore? store;
     private SyncWorker? worker;
     private Task? session;
+    private readonly string profile;
+    private Endpoint? activeEndpoint;
+    private bool savedLastEndpoint;
     private string activeBranch = "";
     private bool allowed;
     private long drawnRevision = -1;
 
     public MainForm(string profile)
     {
+        this.profile = profile;
         Text = $"Kho hàng chi nhánh · {profile}";
         Font = new Font("Segoe UI", 10);
         MinimumSize = new Size(840, 410);
         Size = new Size(1010, 540);
         StartPosition = FormStartPosition.CenterScreen;
+
+        if (LocalStore.LoadLastEndpoint(profile) is { } last)
+        {
+            host.Text = last.Host;
+            port.Value = last.Port;
+            branch.Text = last.Branch;
+            Shown += (_, _) => password.Focus();
+        }
 
         var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill, Padding = new Padding(14) };
         for (int i = 0; i < 5; i++) layout.RowStyles.Add(new(i == 3 ? SizeType.Percent : SizeType.AutoSize, i == 3 ? 100 : 0));
@@ -98,18 +110,31 @@ public sealed class MainForm : Form
             MessageBox.Show(this, "Nhập máy chủ, chi nhánh và mật khẩu.");
             return;
         }
+        if (session is { IsCompleted: false }) return;
         login.Enabled = false;
         try
         {
-            if (session is { IsCompleted: false }) return;
             worker?.Dispose();
             worker = null;
             activeBranch = endpoint.Branch;
             var opened = await Task.Run(() => new LocalStore(LocalStore.PathFor(endpoint, profile)));
-            var cached = await Task.Run(() => opened.CanOpenOffline(endpoint.Password));
+            var (hasLocal, cached) = await Task.Run(() =>
+                (opened.InventoryId() is not null, opened.CanOpenOffline(endpoint.Password)));
             if (IsDisposed) return;
+            if (hasLocal && !cached)
+            {
+                connection.Text = $"{activeBranch} · Sai mật khẩu cục bộ";
+                connection.ForeColor = Color.DarkRed;
+                SetLoginEnabled(true);
+                MessageBox.Show(this, "Sai mật khẩu cho kho đã lưu trên máy. Vui lòng nhập lại.",
+                    "Mở kho", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             store = opened;
             allowed = cached;
+            activeEndpoint = endpoint;
+            savedLastEndpoint = cached;
+            if (cached) LocalStore.SaveLastEndpoint(profile, endpoint);
             drawnRevision = -1;
             var sync = new SyncWorker(endpoint, opened);
             worker = sync;
@@ -138,6 +163,11 @@ public sealed class MainForm : Form
         var state = worker.State;
         connection.Text = $"{activeBranch} · {state.Text}";
         connection.ForeColor = state.Online ? Color.DarkGreen : Color.DarkRed;
+        if (!savedLastEndpoint && state.Online && activeEndpoint is not null)
+        {
+            savedLastEndpoint = true;
+            LocalStore.SaveLastEndpoint(profile, activeEndpoint);
+        }
         allowed |= state.Online;
         if (!allowed) return;
         try
@@ -170,6 +200,8 @@ public sealed class MainForm : Form
     private void Edit(string kind, string title)
     {
         if (store is null || products.CurrentRow?.Tag is not Product product) return;
+        if (kind == "RENAME" && store.HasPendingRename(product.Sku))
+            throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
         using var dialog = new Form
         {
             Text = title + " · " + product.Sku, StartPosition = FormStartPosition.CenterParent,
@@ -230,6 +262,8 @@ public sealed class MainForm : Form
         SetLoginEnabled(false);
         await StopWorker();
         store = null;
+        activeEndpoint = null;
+        savedLastEndpoint = false;
         allowed = false;
         if (IsDisposed) return;
         actions.Enabled = false;

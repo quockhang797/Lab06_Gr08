@@ -7,6 +7,7 @@ namespace Lab06.ClientCore;
 
 public record LocalView(Product[] Products, int Pending, int Conflicts, bool Initialized);
 public record LocalEntry(Operation Op, string Status, string Branch, long? Seq, Change? Change);
+public record SavedEndpoint(string Host, int Port, string Branch);
 
 public sealed class LocalStore
 {
@@ -38,6 +39,40 @@ public sealed class LocalStore
             $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Lab06_DeA", "clients", profile, key, "client.db");
+    }
+
+    private static string LastEndpointPath(string profile) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lab06_DeA", "clients", profile, "last_endpoint.json");
+
+    public static SavedEndpoint? LoadLastEndpoint(string profile)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            if (!File.Exists(path)) return null;
+            var saved = JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path));
+            if (saved is null || string.IsNullOrWhiteSpace(saved.Host) || string.IsNullOrWhiteSpace(saved.Branch)
+                || saved.Port < 1 || saved.Port > 65535)
+                return null;
+            return saved;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var payload = JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch));
+            File.WriteAllText(path, payload);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private SqliteConnection Open()
@@ -195,6 +230,24 @@ public sealed class LocalStore
         return new(products.Values.ToArray(), pending, Convert.ToInt32(count.ExecuteScalar()), Cursor(db, tx).HasValue);
     }
 
+    public bool HasPendingRename(string sku)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            return HasPendingRename(db, null, sku);
+        }
+    }
+
+    private static bool HasPendingRename(SqliteConnection db, SqliteTransaction? tx, string sku)
+    {
+        using var pending = Command(db, tx, """
+            SELECT COUNT(*) FROM LocalOps WHERE Status='Pending'
+            AND json_extract(Payload,'$.Kind')='RENAME' AND json_extract(Payload,'$.Sku')=$sku
+            """, ("$sku", sku));
+        return (long)pending.ExecuteScalar()! > 0;
+    }
+
     public Operation? Save(string branch, string sku, string kind, long quantity = 0, string? newName = null,
         long? expectedNameVersion = null)
     {
@@ -203,25 +256,24 @@ public sealed class LocalStore
             using var db = Open();
             using var tx = db.BeginTransaction();
             var product = ReadView(db, tx, branch).Products.Single(p => p.Sku == sku);
+            string? trimmedName = kind == "RENAME" ? newName?.Trim() : newName;
             long delta = kind switch
             {
                 "IN" when quantity > 0 => quantity,
                 "OUT" when quantity > 0 => -quantity,
                 "ADJUST" when quantity >= 0 => checked(quantity - product.Qty),
-                "RENAME" when !string.IsNullOrWhiteSpace(newName) && newName.Length <= 120 => 0,
+                "RENAME" when !string.IsNullOrWhiteSpace(trimmedName) && trimmedName.Length <= 120 => 0,
                 _ => throw new ArgumentException("Kiểm tra tên và số lượng.")
             };
             if (kind != "RENAME" && delta == 0) return null;
             if (kind == "RENAME")
             {
-                using var pending = Command(db, tx, """
-                    SELECT COUNT(*) FROM LocalOps WHERE Status='Pending'
-                    AND json_extract(Payload,'$.Kind')='RENAME' AND json_extract(Payload,'$.Sku')=$sku
-                    """, ("$sku", sku));
-                if ((long)pending.ExecuteScalar()! > 0)
+                if (HasPendingRename(db, tx, sku))
                     throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
+                if (string.Equals(trimmedName, product.Name, StringComparison.Ordinal))
+                    return null;
             }
-            var op = new Operation(Guid.NewGuid(), kind, sku, delta, newName,
+            var op = new Operation(Guid.NewGuid(), kind, sku, delta, trimmedName,
                 kind == "RENAME" ? expectedNameVersion ?? product.NameVersion : null);
             using var insert = Command(db, tx, "INSERT INTO LocalOps(OpId,Payload,Status) VALUES($id,$payload,'Pending')",
                 ("$id", op.OpId.ToString()), ("$payload", JsonSerializer.Serialize(op)));
