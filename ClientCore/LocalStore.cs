@@ -7,6 +7,7 @@ namespace Lab06.ClientCore;
 
 public record LocalView(Product[] Products, int Pending, int Conflicts, bool Initialized);
 public record LocalEntry(Operation Op, string Status, string Branch, long? Seq, Change? Change);
+public record SavedEndpoint(string Host, int Port, string Branch);
 
 public sealed class LocalStore
 {
@@ -32,12 +33,31 @@ public sealed class LocalStore
         setup.ExecuteNonQuery();
     }
 
+    public static string ProfileDirectory(string profile) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lab06_DeA", "clients", profile);
+
+    public static SavedEndpoint? LoadLastEndpoint(string profile)
+    {
+        var path = Path.Combine(ProfileDirectory(profile), "last-endpoint.json");
+        if (!File.Exists(path)) return null;
+        try { return JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
+    {
+        var dir = ProfileDirectory(profile);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "last-endpoint.json"),
+            JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch)));
+    }
+
     public static string PathFor(Endpoint endpoint, string profile)
     {
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Lab06_DeA", "clients", profile, key, "client.db");
+        return Path.Combine(ProfileDirectory(profile), key, "client.db");
     }
 
     private SqliteConnection Open()
@@ -195,6 +215,24 @@ public sealed class LocalStore
         return new(products.Values.ToArray(), pending, Convert.ToInt32(count.ExecuteScalar()), Cursor(db, tx).HasValue);
     }
 
+    public bool HasPendingRename(string sku)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            return HasPendingRename(db, null, sku);
+        }
+    }
+
+    private static bool HasPendingRename(SqliteConnection db, SqliteTransaction? tx, string sku)
+    {
+        using var pending = Command(db, tx, """
+            SELECT COUNT(*) FROM LocalOps WHERE Status='Pending'
+            AND json_extract(Payload,'$.Kind')='RENAME' AND json_extract(Payload,'$.Sku')=$sku
+            """, ("$sku", sku));
+        return (long)pending.ExecuteScalar()! > 0;
+    }
+
     public Operation? Save(string branch, string sku, string kind, long quantity = 0, string? newName = null,
         long? expectedNameVersion = null)
     {
@@ -212,15 +250,8 @@ public sealed class LocalStore
                 _ => throw new ArgumentException("Kiểm tra tên và số lượng.")
             };
             if (kind != "RENAME" && delta == 0) return null;
-            if (kind == "RENAME")
-            {
-                using var pending = Command(db, tx, """
-                    SELECT COUNT(*) FROM LocalOps WHERE Status='Pending'
-                    AND json_extract(Payload,'$.Kind')='RENAME' AND json_extract(Payload,'$.Sku')=$sku
-                    """, ("$sku", sku));
-                if ((long)pending.ExecuteScalar()! > 0)
-                    throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
-            }
+            if (kind == "RENAME" && HasPendingRename(db, tx, sku))
+                throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
             var op = new Operation(Guid.NewGuid(), kind, sku, delta, newName,
                 kind == "RENAME" ? expectedNameVersion ?? product.NameVersion : null);
             using var insert = Command(db, tx, "INSERT INTO LocalOps(OpId,Payload,Status) VALUES($id,$payload,'Pending')",
@@ -253,4 +284,3 @@ public sealed class LocalStore
         }
     }
 }
-

@@ -30,6 +30,12 @@ public sealed class MainForm : Form
         MinimumSize = new Size(840, 410);
         Size = new Size(1010, 540);
         StartPosition = FormStartPosition.CenterScreen;
+        if (LocalStore.LoadLastEndpoint(profile) is { } saved)
+        {
+            if (!string.IsNullOrWhiteSpace(saved.Host)) host.Text = saved.Host;
+            if (saved.Port is >= 1 and <= 65535) port.Value = saved.Port;
+            if (!string.IsNullOrWhiteSpace(saved.Branch)) branch.Text = saved.Branch[..Math.Min(saved.Branch.Length, branch.MaxLength)];
+        }
 
         var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill, Padding = new Padding(14) };
         for (int i = 0; i < 5; i++) layout.RowStyles.Add(new(i == 3 ? SizeType.Percent : SizeType.AutoSize, i == 3 ? 100 : 0));
@@ -98,18 +104,25 @@ public sealed class MainForm : Form
             MessageBox.Show(this, "Nhập máy chủ, chi nhánh và mật khẩu.");
             return;
         }
+        if (session is { IsCompleted: false }) return;
         login.Enabled = false;
         try
         {
-            if (session is { IsCompleted: false }) return;
             worker?.Dispose();
             worker = null;
             activeBranch = endpoint.Branch;
             var opened = await Task.Run(() => new LocalStore(LocalStore.PathFor(endpoint, profile)));
             var cached = await Task.Run(() => opened.CanOpenOffline(endpoint.Password));
+            var initialized = await Task.Run(() => opened.InventoryId() is not null);
             if (IsDisposed) return;
+            try { LocalStore.SaveLastEndpoint(profile, endpoint); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             store = opened;
             allowed = cached;
+            notice.Text = initialized && !cached
+                ? "Mật khẩu chưa khớp kho cục bộ đã lưu. Nhấn Đổi kết nối để nhập lại hoặc chờ xác thực trực tuyến."
+                : "";
+            notice.ForeColor = initialized && !cached ? Color.DarkRed : SystemColors.ControlText;
             drawnRevision = -1;
             var sync = new SyncWorker(endpoint, opened);
             worker = sync;
@@ -138,7 +151,7 @@ public sealed class MainForm : Form
         var state = worker.State;
         connection.Text = $"{activeBranch} · {state.Text}";
         connection.ForeColor = state.Online ? Color.DarkGreen : Color.DarkRed;
-        allowed |= state.Online;
+        allowed |= state.Online || state.Authenticated;
         if (!allowed) return;
         try
         {
@@ -170,6 +183,8 @@ public sealed class MainForm : Form
     private void Edit(string kind, string title)
     {
         if (store is null || products.CurrentRow?.Tag is not Product product) return;
+        if (kind == "RENAME" && store.HasPendingRename(product.Sku))
+            throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
         using var dialog = new Form
         {
             Text = title + " · " + product.Sku, StartPosition = FormStartPosition.CenterParent,
@@ -259,5 +274,3 @@ public sealed class MainForm : Form
         base.OnFormClosed(e);
     }
 }
-
-
