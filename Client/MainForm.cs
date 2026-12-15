@@ -98,16 +98,26 @@ public sealed class MainForm : Form
             MessageBox.Show(this, "Nhập máy chủ, chi nhánh và mật khẩu.");
             return;
         }
+        if (session is { IsCompleted: false }) return;
         login.Enabled = false;
         try
         {
-            if (session is { IsCompleted: false }) return;
             worker?.Dispose();
             worker = null;
             activeBranch = endpoint.Branch;
             var opened = await Task.Run(() => new LocalStore(LocalStore.PathFor(endpoint, profile)));
-            var cached = await Task.Run(() => opened.CanOpenOffline(endpoint.Password));
+            var (hasLocal, cached) = await Task.Run(() =>
+                (opened.InventoryId() is not null, opened.CanOpenOffline(endpoint.Password)));
             if (IsDisposed) return;
+            if (hasLocal && !cached)
+            {
+                connection.Text = $"{activeBranch} · Sai mật khẩu cục bộ";
+                connection.ForeColor = Color.DarkRed;
+                SetLoginEnabled(true);
+                MessageBox.Show(this, "Sai mật khẩu cho kho đã lưu trên máy. Vui lòng nhập lại.",
+                    "Mở kho", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             store = opened;
             allowed = cached;
             drawnRevision = -1;
@@ -170,6 +180,8 @@ public sealed class MainForm : Form
     private void Edit(string kind, string title)
     {
         if (store is null || products.CurrentRow?.Tag is not Product product) return;
+        if (kind == "RENAME" && store.HasPendingRename(product.Sku))
+            throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
         using var dialog = new Form
         {
             Text = title + " · " + product.Sku, StartPosition = FormStartPosition.CenterParent,
