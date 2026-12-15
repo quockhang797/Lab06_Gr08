@@ -33,12 +33,31 @@ public sealed class LocalStore
         setup.ExecuteNonQuery();
     }
 
+    public static string ProfileDirectory(string profile) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lab06_DeA", "clients", profile);
+
+    public static SavedEndpoint? LoadLastEndpoint(string profile)
+    {
+        var path = Path.Combine(ProfileDirectory(profile), "last-endpoint.json");
+        if (!File.Exists(path)) return null;
+        try { return JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
+    {
+        var dir = ProfileDirectory(profile);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "last-endpoint.json"),
+            JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch)));
+    }
+
     public static string PathFor(Endpoint endpoint, string profile)
     {
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Lab06_DeA", "clients", profile, key, "client.db");
+        return Path.Combine(ProfileDirectory(profile), key, "client.db");
     }
 
     private static string LastEndpointPath(string profile) =>
@@ -305,4 +324,3 @@ public sealed class LocalStore
         }
     }
 }
-

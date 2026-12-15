@@ -4,12 +4,13 @@ using Microsoft.Data.Sqlite;
 
 namespace Lab06.ClientCore;
 
-public record ConnectionState(bool Online, string Text);
+public record ConnectionState(bool Online, string Text, bool Authenticated = false);
 
 public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposable
 {
     private readonly SemaphoreSlim wake = new(0, 1);
     private ConnectionState state = new(false, "Đang kết nối…");
+    private volatile bool authenticated;
     public ConnectionState State => Volatile.Read(ref state);
     public void Notify()
     {
@@ -30,8 +31,8 @@ public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposabl
             catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException
                 or JsonException or SqliteException or InvalidDataException)
             {
-                Volatile.Write(ref state, new(false, "Ngoại tuyến · đang thử kết nối lại"));
-                if (ex is SqliteException) Volatile.Write(ref state, new(false, "Lỗi CSDL: " + ex.Message));
+                Volatile.Write(ref state, new(false, "Ngoại tuyến · đang thử kết nối lại", authenticated));
+                if (ex is SqliteException) Volatile.Write(ref state, new(false, "Lỗi CSDL: " + ex.Message, authenticated));
                 try { await Task.Delay(1000, stop); }
                 catch (OperationCanceledException) { return; }
             }
@@ -63,6 +64,8 @@ public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposabl
             var snapshot = await Exchange(wire, new("SNAPSHOT"), stop, 10000);
             store.Initialize(snapshot, endpoint.Password, inventoryId);
         }
+        authenticated = true;
+        Volatile.Write(ref state, new(false, "Đang đồng bộ…", true));
         while (!stop.IsCancellationRequested)
         {
             var (cursor, pending) = store.Prepare();
@@ -71,8 +74,8 @@ public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposabl
                 reply.Changes?.Any(item => item.Op.OpId == pending.OpId) != true))
                 throw new InvalidDataException("Phản hồi thiếu phiếu đã xác nhận.");
             store.Apply(reply);
-            Volatile.Write(ref state, new(true, "Trực tuyến"));
-            if (pending is not null)
+            Volatile.Write(ref state, new(true, "Trực tuyến", true));
+            if (pending is not null && store.Prepare().Pending is not null)
                 await Task.Delay(200, stop);
             else
                 await wake.WaitAsync(400, stop);
@@ -101,4 +104,3 @@ public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposabl
     public void Dispose() => wake.Dispose();
     private sealed class ServerRejected(string message) : Exception(message);
 }
-
