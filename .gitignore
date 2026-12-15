@@ -3,8 +3,6 @@ obj/
 .vs/
 *.user
 artifacts/
-.vs/
-*.user
 *.db
 *.db-wal
 *.db-shm

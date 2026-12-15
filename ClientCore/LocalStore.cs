@@ -39,36 +39,9 @@ public sealed class LocalStore
 
     public static SavedEndpoint? LoadLastEndpoint(string profile)
     {
-        var path = Path.Combine(ProfileDirectory(profile), "last-endpoint.json");
-        if (!File.Exists(path)) return null;
-        try { return JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
-    }
-
-    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
-    {
-        var dir = ProfileDirectory(profile);
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "last-endpoint.json"),
-            JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch)));
-    }
-
-    public static string PathFor(Endpoint endpoint, string profile)
-    {
-        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
-        return Path.Combine(ProfileDirectory(profile), key, "client.db");
-    }
-
-    private static string LastEndpointPath(string profile) =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Lab06_DeA", "clients", profile, "last_endpoint.json");
-
-    public static SavedEndpoint? LoadLastEndpoint(string profile)
-    {
         try
         {
-            var path = LastEndpointPath(profile);
+            var path = Path.Combine(ProfileDirectory(profile), "last-endpoint.json");
             if (!File.Exists(path)) return null;
             var saved = JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path));
             if (saved is null || string.IsNullOrWhiteSpace(saved.Host) || string.IsNullOrWhiteSpace(saved.Branch)
@@ -86,12 +59,19 @@ public sealed class LocalStore
     {
         try
         {
-            var path = LastEndpointPath(profile);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var dir = ProfileDirectory(profile);
+            Directory.CreateDirectory(dir);
             var payload = JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch));
-            File.WriteAllText(path, payload);
+            File.WriteAllText(Path.Combine(dir, "last-endpoint.json"), payload);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public static string PathFor(Endpoint endpoint, string profile)
+    {
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{endpoint.Host.ToLowerInvariant()}:{endpoint.Port}/{endpoint.Branch}")))[..16];
+        return Path.Combine(ProfileDirectory(profile), key, "client.db");
     }
 
     private SqliteConnection Open()

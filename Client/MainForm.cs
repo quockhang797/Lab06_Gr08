@@ -36,16 +36,9 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         if (LocalStore.LoadLastEndpoint(profile) is { } saved)
         {
-            if (!string.IsNullOrWhiteSpace(saved.Host)) host.Text = saved.Host;
-            if (saved.Port is >= 1 and <= 65535) port.Value = saved.Port;
-            if (!string.IsNullOrWhiteSpace(saved.Branch)) branch.Text = saved.Branch[..Math.Min(saved.Branch.Length, branch.MaxLength)];
-        }
-
-        if (LocalStore.LoadLastEndpoint(profile) is { } last)
-        {
-            host.Text = last.Host;
-            port.Value = last.Port;
-            branch.Text = last.Branch;
+            host.Text = saved.Host;
+            port.Value = saved.Port;
+            branch.Text = saved.Branch[..Math.Min(saved.Branch.Length, branch.MaxLength)];
             Shown += (_, _) => password.Focus();
         }
 
