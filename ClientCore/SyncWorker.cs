@@ -35,6 +35,14 @@ public sealed class SyncWorker(Endpoint endpoint, LocalStore store) : IDisposabl
                 try { await Task.Delay(1000, stop); }
                 catch (OperationCanceledException) { return; }
             }
+            catch (Exception ex)
+            {
+                // Lỗi ngoài dự kiến: báo lên giao diện và thử lại, không để luồng đồng bộ dừng
+                // trong khi màn hình vẫn hiện "Trực tuyến".
+                Volatile.Write(ref state, new(false, "Lỗi đồng bộ, đang thử lại: " + ex.Message));
+                try { await Task.Delay(1000, stop); }
+                catch (OperationCanceledException) { return; }
+            }
         }
     }
 
