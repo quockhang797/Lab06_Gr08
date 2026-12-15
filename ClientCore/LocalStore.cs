@@ -60,6 +60,40 @@ public sealed class LocalStore
         return Path.Combine(ProfileDirectory(profile), key, "client.db");
     }
 
+    private static string LastEndpointPath(string profile) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Lab06_DeA", "clients", profile, "last_endpoint.json");
+
+    public static SavedEndpoint? LoadLastEndpoint(string profile)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            if (!File.Exists(path)) return null;
+            var saved = JsonSerializer.Deserialize<SavedEndpoint>(File.ReadAllText(path));
+            if (saved is null || string.IsNullOrWhiteSpace(saved.Host) || string.IsNullOrWhiteSpace(saved.Branch)
+                || saved.Port < 1 || saved.Port > 65535)
+                return null;
+            return saved;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static void SaveLastEndpoint(string profile, Endpoint endpoint)
+    {
+        try
+        {
+            var path = LastEndpointPath(profile);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var payload = JsonSerializer.Serialize(new SavedEndpoint(endpoint.Host, endpoint.Port, endpoint.Branch));
+            File.WriteAllText(path, payload);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     private SqliteConnection Open()
     {
         var db = new SqliteConnection(connectionString);
@@ -241,18 +275,24 @@ public sealed class LocalStore
             using var db = Open();
             using var tx = db.BeginTransaction();
             var product = ReadView(db, tx, branch).Products.Single(p => p.Sku == sku);
+            string? trimmedName = kind == "RENAME" ? newName?.Trim() : newName;
             long delta = kind switch
             {
                 "IN" when quantity > 0 => quantity,
                 "OUT" when quantity > 0 => -quantity,
                 "ADJUST" when quantity >= 0 => checked(quantity - product.Qty),
-                "RENAME" when !string.IsNullOrWhiteSpace(newName) && newName.Length <= 120 => 0,
+                "RENAME" when !string.IsNullOrWhiteSpace(trimmedName) && trimmedName.Length <= 120 => 0,
                 _ => throw new ArgumentException("Kiểm tra tên và số lượng.")
             };
             if (kind != "RENAME" && delta == 0) return null;
-            if (kind == "RENAME" && HasPendingRename(db, tx, sku))
-                throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
-            var op = new Operation(Guid.NewGuid(), kind, sku, delta, newName,
+            if (kind == "RENAME")
+            {
+                if (HasPendingRename(db, tx, sku))
+                    throw new InvalidOperationException("Mặt hàng có một lần đổi tên đang chờ.");
+                if (string.Equals(trimmedName, product.Name, StringComparison.Ordinal))
+                    return null;
+            }
+            var op = new Operation(Guid.NewGuid(), kind, sku, delta, trimmedName,
                 kind == "RENAME" ? expectedNameVersion ?? product.NameVersion : null);
             using var insert = Command(db, tx, "INSERT INTO LocalOps(OpId,Payload,Status) VALUES($id,$payload,'Pending')",
                 ("$id", op.OpId.ToString()), ("$payload", JsonSerializer.Serialize(op)));

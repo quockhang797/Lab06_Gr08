@@ -19,12 +19,16 @@ public sealed class MainForm : Form
     private LocalStore? store;
     private SyncWorker? worker;
     private Task? session;
+    private readonly string profile;
+    private Endpoint? activeEndpoint;
+    private bool savedLastEndpoint;
     private string activeBranch = "";
     private bool allowed;
     private long drawnRevision = -1;
 
     public MainForm(string profile)
     {
+        this.profile = profile;
         Text = $"Kho hàng chi nhánh · {profile}";
         Font = new Font("Segoe UI", 10);
         MinimumSize = new Size(840, 410);
@@ -35,6 +39,14 @@ public sealed class MainForm : Form
             if (!string.IsNullOrWhiteSpace(saved.Host)) host.Text = saved.Host;
             if (saved.Port is >= 1 and <= 65535) port.Value = saved.Port;
             if (!string.IsNullOrWhiteSpace(saved.Branch)) branch.Text = saved.Branch[..Math.Min(saved.Branch.Length, branch.MaxLength)];
+        }
+
+        if (LocalStore.LoadLastEndpoint(profile) is { } last)
+        {
+            host.Text = last.Host;
+            port.Value = last.Port;
+            branch.Text = last.Branch;
+            Shown += (_, _) => password.Focus();
         }
 
         var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill, Padding = new Padding(14) };
@@ -112,17 +124,23 @@ public sealed class MainForm : Form
             worker = null;
             activeBranch = endpoint.Branch;
             var opened = await Task.Run(() => new LocalStore(LocalStore.PathFor(endpoint, profile)));
-            var cached = await Task.Run(() => opened.CanOpenOffline(endpoint.Password));
-            var initialized = await Task.Run(() => opened.InventoryId() is not null);
+            var (hasLocal, cached) = await Task.Run(() =>
+                (opened.InventoryId() is not null, opened.CanOpenOffline(endpoint.Password)));
             if (IsDisposed) return;
-            try { LocalStore.SaveLastEndpoint(profile, endpoint); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            if (hasLocal && !cached)
+            {
+                connection.Text = $"{activeBranch} · Sai mật khẩu cục bộ";
+                connection.ForeColor = Color.DarkRed;
+                SetLoginEnabled(true);
+                MessageBox.Show(this, "Sai mật khẩu cho kho đã lưu trên máy. Vui lòng nhập lại.",
+                    "Mở kho", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             store = opened;
             allowed = cached;
-            notice.Text = initialized && !cached
-                ? "Mật khẩu chưa khớp kho cục bộ đã lưu. Nhấn Đổi kết nối để nhập lại hoặc chờ xác thực trực tuyến."
-                : "";
-            notice.ForeColor = initialized && !cached ? Color.DarkRed : SystemColors.ControlText;
+            activeEndpoint = endpoint;
+            savedLastEndpoint = cached;
+            if (cached) LocalStore.SaveLastEndpoint(profile, endpoint);
             drawnRevision = -1;
             var sync = new SyncWorker(endpoint, opened);
             worker = sync;
@@ -151,7 +169,12 @@ public sealed class MainForm : Form
         var state = worker.State;
         connection.Text = $"{activeBranch} · {state.Text}";
         connection.ForeColor = state.Online ? Color.DarkGreen : Color.DarkRed;
-        allowed |= state.Online || state.Authenticated;
+        if (!savedLastEndpoint && state.Online && activeEndpoint is not null)
+        {
+            savedLastEndpoint = true;
+            LocalStore.SaveLastEndpoint(profile, activeEndpoint);
+        }
+        allowed |= state.Online;
         if (!allowed) return;
         try
         {
@@ -245,6 +268,8 @@ public sealed class MainForm : Form
         SetLoginEnabled(false);
         await StopWorker();
         store = null;
+        activeEndpoint = null;
+        savedLastEndpoint = false;
         allowed = false;
         if (IsDisposed) return;
         actions.Enabled = false;
