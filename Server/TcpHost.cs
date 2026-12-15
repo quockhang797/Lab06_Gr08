@@ -18,7 +18,16 @@ public sealed class TcpHost(Inventory inventory, IReadOnlyDictionary<string, str
     {
         while (!stop.IsCancellationRequested)
         {
-            var client = await listener.AcceptTcpClientAsync(stop);
+            TcpClient client;
+            try { client = await listener.AcceptTcpClientAsync(stop); }
+            catch (SocketException ex)
+            {
+                // Máy khách mất mạng ngay lúc đang kết nối có thể làm Accept báo lỗi.
+                // Chỉ bỏ qua kết nối đó và nghe tiếp, không để cả máy chủ dừng.
+                Console.Error.WriteLine("Bỏ qua kết nối lỗi: " + ex.Message);
+                await Task.Delay(100, stop);
+                continue;
+            }
             _ = Task.Run(() => Handle(client, stop));
         }
     }
@@ -73,6 +82,11 @@ public sealed class TcpHost(Inventory inventory, IReadOnlyDictionary<string, str
             or JsonException or DecoderFallbackException or InvalidDataException)
         {
             // Kết thúc phiên. Bản ghi đã commit vẫn có thể được gửi lại theo OpId.
+        }
+        catch (Exception ex)
+        {
+            // Lỗi ngoài dự kiến: ghi ra màn hình máy chủ để dễ tìm nguyên nhân, máy khách sẽ tự nối lại.
+            Console.Error.WriteLine("Phiên lỗi ngoài dự kiến: " + ex);
         }
         finally { client.Dispose(); }
     }
